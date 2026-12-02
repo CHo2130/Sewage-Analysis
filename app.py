@@ -98,12 +98,12 @@ res = st.session_state.get('result')
 if res:
     d, P = res['daily'].copy(), res['P']
     st.header('📊 분석 결과 미리보기')
+    st.markdown(f"**{P['name']}** · 분석기간 {d.date.min():%Y.%m.%d} ~ {d.date.max():%Y.%m.%d} · 강수량 관측소 {res['station'] or '-'}")
     c1, c2, c3, c4 = st.columns(4)
-    c1.metric('처리시설', charts._short(P['name']))
-    c2.metric('분석기간', f"{d.date.min():%Y.%m}~{d.date.max():%Y.%m}", f"{len(d):,}일", delta_color='off')
-    c3.metric('일평균 유입량', f"{d.q_in.mean():,.0f} ㎥/일", f"시설용량 대비 {d.q_in.mean() / P['cap']:.1%}" if P['cap'] else None,
-              delta_color='off')
-    c4.metric('강수량 관측소', res['station'] or '-')
+    c1.metric('분석 일수', f"{len(d):,}일")
+    c2.metric('일평균 유입량', f"{d.q_in.mean():,.0f} ㎥/일")
+    c3.metric('시설용량 대비', f"{d.q_in.mean() / P['cap']:.1%}" if P['cap'] else '-')
+    c4.metric('일최대 유입량', f"{d.q_in.max():,.0f} ㎥/일")
 
     d['연도'] = d.date.dt.year
     r = d.rain.fillna(0)
