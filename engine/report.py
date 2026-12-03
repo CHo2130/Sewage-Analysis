@@ -241,7 +241,8 @@ def build(daily, raw_sheets, rain_df, params):
     ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=lc - 1)
     put(ws, 1, 1, f'[표 2] {name} 연도별·강우사상별 유입하수량', 'title'); put(ws, 1, lc, '(단위: ㎥/일, 일)', 'unit')
     rr = 3
-    for band, key in [('청  천  시', '청천시'), ('강 우 영 향 일', '강우영향일'), ('강  우  시', '강우시')]:
+    for band, key in [('청  천  시', '청천시'), ('강 우 영 향 일', '강우영향일'), ('강  우  시', '강우시'),
+                      ('강우시 + 강우영향일', '<>청천시')]:
         merge(ws, rr, 1, rr, lc, band, 'band')
         put(ws, rr + 1, 1, '구  분', 'hdr')
         for j, y in enumerate(years): put(ws, rr + 1, 2 + j, f'{y}년', 'hdr')
@@ -257,30 +258,32 @@ def build(daily, raw_sheets, rain_df, params):
             put(ws, r2, lc, f'=IFERROR(AVERAGE(B{r2}:{CL(lc-1)}{r2}),"-")', 'avg', nf)
         rr += 6
     ws.merge_cells(start_row=rr, start_column=1, end_row=rr, end_column=lc)
-    put(ws, rr, 1, "※ 강우시/강우영향일/청천시 정의는 '0_안내' 시트 참조.", 'note')
+    put(ws, rr, 1, "※ 강우시/강우영향일/청천시 정의는 '0_안내' 시트 참조. 「강우시 + 강우영향일」은 청천시를 제외한 전체 일자 기준.", 'note')
     ws.column_dimensions['A'].width = 22
     for j in range(ny + 1): ws.column_dimensions[CL(2 + j)].width = 12
     ws.sheet_view.showGridLines = False
 
     # ============================================================ 표 3
     ws = wb.create_sheet('3_강우별_유입하수량')
-    ws.merge_cells('A1:E1')
-    put(ws, 1, 1, f'[표 3] {name} 강우량별 유입하수량', 'title'); put(ws, 1, 6, '(단위: ㎥/일)', 'unit')
-    merge(ws, 3, 1, 4, 1, '구  분', 'hdr'); merge(ws, 3, 2, 4, 2, '청 천 시', 'hdr'); merge(ws, 3, 3, 3, 5, '강 우 시', 'hdr'); merge(ws, 3, 6, 4, 6, '비고', 'hdr')
-    for k, t in enumerate(['3mm 이상', '6mm 이상', '9mm 이상']): put(ws, 4, 3 + k, t, 'hdr')
+    ws.merge_cells('A1:F1')
+    put(ws, 1, 1, f'[표 3] {name} 강우량별 유입하수량', 'title'); put(ws, 1, 7, '(단위: ㎥/일)', 'unit')
+    merge(ws, 3, 1, 4, 1, '구  분', 'hdr'); merge(ws, 3, 2, 4, 2, '전 기 간', 'hdr'); merge(ws, 3, 3, 4, 3, '청 천 시', 'hdr')
+    merge(ws, 3, 4, 3, 6, '강 우 시', 'hdr'); merge(ws, 3, 7, 4, 7, '비고', 'hdr')
+    for k, t in enumerate(['3mm 이상', '6mm 이상', '9mm 이상']): put(ws, 4, 4 + k, t, 'hdr')
     for j, y in enumerate(years):
         rr = 5 + j
         put(ws, rr, 1, f'{y}년', 'lbl')
+        put(ws, rr, 2, f'=IFERROR(AVERAGEIFS({dbr("F")},{dbr("B")},{y}),"-")', 'num', '#,##0')
         for k, crit in enumerate(['"<3"', '">=3"', '">=6"', '">=9"']):
-            put(ws, rr, 2 + k, f'=IFERROR(AVERAGEIFS({dbr("F")},{dbr("B")},{y},{dbr("E")},{crit}),"-")', 'num', '#,##0')
-        put(ws, rr, 6, None, 'num')
+            put(ws, rr, 3 + k, f'=IFERROR(AVERAGEIFS({dbr("F")},{dbr("B")},{y},{dbr("E")},{crit}),"-")', 'num', '#,##0')
+        put(ws, rr, 7, None, 'num')
     ra = 5 + ny
     put(ws, ra, 1, '평  균', 'avgb')
-    for k in range(4): put(ws, ra, 2 + k, f'=IFERROR(AVERAGE({CL(2+k)}5:{CL(2+k)}{ra-1}),"-")', 'avgb', '#,##0')
-    put(ws, ra, 6, None, 'avgb')
-    ws.merge_cells(start_row=ra + 2, start_column=1, end_row=ra + 2, end_column=6)
-    put(ws, ra + 2, 1, "※ 청천시/강우시 구간은 당일 강수량 기준 누적(포함) 구간입니다. '0_안내' 시트 참조.", 'note')
-    for c in 'ABCDEF': ws.column_dimensions[c].width = 14
+    for k in range(5): put(ws, ra, 2 + k, f'=IFERROR(AVERAGE({CL(2+k)}5:{CL(2+k)}{ra-1}),"-")', 'avgb', '#,##0')
+    put(ws, ra, 7, None, 'avgb')
+    ws.merge_cells(start_row=ra + 2, start_column=1, end_row=ra + 2, end_column=7)
+    put(ws, ra + 2, 1, "※ 전기간은 해당 연도 전체 일자 평균. 청천시/강우시 구간은 당일 강수량 기준 누적(포함) 구간입니다. '0_안내' 시트 참조.", 'note')
+    for c in 'ABCDEFG': ws.column_dimensions[c].width = 14
     ws.sheet_view.showGridLines = False
 
     # ============================================================ 표 4
