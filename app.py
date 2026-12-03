@@ -8,6 +8,10 @@ import pandas as pd
 import streamlit as st
 
 from engine import parse, report, charts
+import importlib
+# 배포 서버가 코드 갱신 후에도 이전 engine 모듈을 메모리에 들고 있는 경우가 있어 매번 다시 불러옴
+for _m in (parse, charts, report):
+    importlib.reload(_m)
 
 st.set_page_config(page_title='하수처리시설 운영분석', page_icon='💧', layout='wide')
 
