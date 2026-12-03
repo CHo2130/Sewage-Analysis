@@ -22,6 +22,17 @@ DEFAULT_SUMMER = [6, 7, 8, 9]
 DEFAULT_WINTER = [12, 1, 2, 3]
 
 
+def classify(rain, rain_th, n_days):
+    """강우시: 당일 ≥ 판정값 / 강우영향일: 비강우일 중 직전 n일 이내 강우시가 있는 날 / 청천시: 그 외"""
+    r = pd.Series(rain).fillna(0).reset_index(drop=True)
+    n = int(n_days or 0)
+    if n > 0:
+        prev = r.shift(1).rolling(n, min_periods=1).max().fillna(0)
+    else:
+        prev = pd.Series(0.0, index=r.index)
+    return np.where(r >= rain_th, '강우시', np.where(prev >= rain_th, '강우영향일', '청천시'))
+
+
 def month_label(months):
     """[12,1,2] → '12~2월', [6,7,8,9] → '6~9월', [3,5,7] → '3·5·7월'"""
     ms = sorted(set(int(m) for m in months))
@@ -107,6 +118,7 @@ def build(daily, raw_sheets, rain_df, params):
     P = dict(params)
     name = P['name']
     SPEC, SMAP = season_spec(P)
+    NIMP = int(P.get('impact_days', 2) if P.get('impact_days') is not None else 2)
     SUMMER = sorted(P.get('summer_months') or DEFAULT_SUMMER)
     WINTER = sorted(P.get('winter_months') or DEFAULT_WINTER)
     SUM_L, WIN_L = month_label(SUMMER), month_label(WINTER)
@@ -125,6 +137,7 @@ def build(daily, raw_sheets, rain_df, params):
     def PL(i): return f"{INFO}!$C${25 + i}"
     def SD(i): return f"{INFO}!$C${33 + i}"
     RTH = f"{INFO}!$C$13"
+    NIM = f"{INFO}!$C$14"
 
     wb = openpyxl.Workbook()
     wb.remove(wb.active)
@@ -144,7 +157,8 @@ def build(daily, raw_sheets, rain_df, params):
     put(ws, 10, 1, '기준 컬럼', 'info'); put(ws, 10, 3, '실제유입량(반류수 제외, ㎥/일)', 'plain')
     put(ws, 12, 1, '3. 강우시/청천시/강우영향일 구분 기준 (표2·표4 적용)', 'sec')
     put(ws, 13, 1, '강우 판정 강수량(mm/일)', 'info'); put(ws, 13, 3, P['rain_th'], 'input', '0.0'); put(ws, 13, 4, '당일 강수량이 이 값 이상이면 강우시', 'hint')
-    put(ws, 14, 1, '강우영향일', 'info'); put(ws, 14, 3, '당일 강수량 = 0mm 이고, 직전 2일 이내 강우시가 있었던 날', 'plain')
+    put(ws, 14, 1, '강우영향일 기간(일)', 'info'); put(ws, 14, 3, NIMP, 'input', '0')
+    put(ws, 14, 4, '강우시 다음날부터 이 일수 이내의 비강우일(강수량 < 판정값)을 강우영향일로 구분 (0이면 미적용)', 'hint')
     put(ws, 15, 1, '청천시', 'info'); put(ws, 15, 3, '위 두 경우를 제외한 나머지 전체', 'plain')
     put(ws, 17, 1, '4. 강우량 구간별 기준 (표3 적용)', 'sec')
     for k, (a, b, h) in enumerate([('청천시(구간최소값 미만)', '당일 강수량 < 3mm', ''), ('강우시 3mm 이상', '당일 강수량 ≥ 3mm', '누적(포함) 기준'),
@@ -181,8 +195,7 @@ def build(daily, raw_sheets, rain_df, params):
     d['year'] = d.date.dt.year; d['month'] = d.date.dt.month; d['season'] = d.month.map(SMAP).fillna('')
     d['jg'] = np.where(d.month.isin(SUMMER), '하절기', np.where(d.month.isin(WINTER), '동절기', '기타'))
     r = d.rain.fillna(0)
-    prev = pd.concat([r.shift(1), r.shift(2)], axis=1).max(axis=1).fillna(0)
-    d['cls'] = np.where(r >= P['rain_th'], '강우시', np.where((r == 0) & (prev >= P['rain_th']), '강우영향일', '청천시'))
+    d['cls'] = classify(r, P['rain_th'], NIMP)
     avg_all = round(d.q_in.mean())
     d['half'] = [f'{x:%y}.{x.month:02d}' if (x.day == 1 and x.month in (1, 7)) else '' for x in d.date]
     d['mlab'] = [f'{x.month}월' if x.day == 1 else '' for x in d.date]
@@ -480,7 +493,8 @@ def build(daily, raw_sheets, rain_df, params):
     for i, row in d.iterrows():
         rr = i + 2
         vals = {1: row.date.to_pydatetime(), 2: int(row.year), 3: int(row.month), 4: row.season, 5: float(row.rain), 6: nv(row.q_in),
-                7: f'=IF(E{rr}>={RTH},"강우시",IF(AND(E{rr}=0,{("MAX(E%d:E%d)" % (max(2, rr-2), rr-1)) if rr > 2 else "0"}>={RTH}),"강우영향일","청천시"))',
+                7: (f'=IF(E{rr}>={RTH},"강우시",IF(AND({NIM}>0,MAX(INDEX($E$1:$E${R1},MAX(2,ROW()-{NIM})):E{rr-1})>={RTH}),"강우영향일","청천시"))'
+                    if rr > 2 else f'=IF(E{rr}>={RTH},"강우시","청천시")'),
                 13: f'={CAP}', 14: nv(row.q_out),
                 30: f'=ROUND(AVERAGE($F$2:$F${R1}),0)',
                 31: f'=IF(AND(C{rr}=1,DAY(A{rr})=1),RIGHT(B{rr},2)&"-01","")',

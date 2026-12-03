@@ -51,7 +51,10 @@ with st.sidebar:
 
     with st.expander('고급 설정'):
         rain_th = st.number_input('강우 판정 강수량 (mm/일)', min_value=0.1, value=3.0, step=0.5,
-                                  help='당일 강수량이 이 값 이상이면 강우시, 당일 0mm이고 직전 2일 내 강우시면 강우영향일')
+                                  help='당일 강수량이 이 값 이상이면 강우시')
+        impact_days = st.number_input('강우영향일 기간 (일)', min_value=0, max_value=10, value=2, step=1,
+                                      help='강우시 다음날부터 이 일수 이내의 비강우일(강수량 < 판정값)을 강우영향일로 구분합니다. '
+                                           '예) 2일: 어제 또는 그제가 강우시면 오늘은 강우영향일. 0이면 강우영향일 없음')
         toc_factor = st.number_input('TOC 환산계수 (TOC = COD × 계수)', min_value=0.0, value=0.625, step=0.005, format='%.3f',
                                      help='TOC 미측정 기간(예: 2020년)에만 적용')
 
@@ -144,7 +147,7 @@ if st.button('🚀 분석 실행 및 엑셀 생성', type='primary', disabled=no
             st.warning(f'유입량이 비어 있는 날이 {miss_q}일 있습니다 (평균 계산에서 제외).')
 
         P = dict(name=name, cap=cap, plan=[v if v > 0 else None for v in plan], std=std, region=region,
-                 rain_th=rain_th, toc_factor=toc_factor, station=station,
+                 rain_th=rain_th, impact_days=int(impact_days), toc_factor=toc_factor, station=station,
                  season_months=season_months, summer_months=summer, winter_months=winter)
         with st.spinner('분석 엑셀을 만드는 중… (30초 내외)'):
             xbytes = report.build(daily, raws, rain_df, P)
@@ -165,9 +168,7 @@ if res:
     c4.metric('일최대 유입량', f"{d.q_in.max():,.0f} ㎥/일")
 
     d['연도'] = d.date.dt.year
-    r = d.rain.fillna(0)
-    prev = pd.concat([r.shift(1), r.shift(2)], axis=1).max(axis=1).fillna(0)
-    d['강우구분'] = ['강우시' if a >= P['rain_th'] else ('강우영향일' if (a == 0 and b >= P['rain_th']) else '청천시') for a, b in zip(r, prev)]
+    d['강우구분'] = report.classify(d.rain.values, P['rain_th'], P.get('impact_days', 2))
     t = d.groupby('연도').agg(일평균=('q_in', 'mean'), 일최대=('q_in', 'max'), 방류량=('q_out', 'mean'),
                               BOD=('bod', 'mean'), TOC=('toc', 'mean'), SS=('ss', 'mean'), TN=('tn', 'mean'), TP=('tp', 'mean'))
     t.insert(2, '용량초과일', d[d.q_in > P['cap']].groupby('연도').size().reindex(t.index, fill_value=0))
@@ -190,7 +191,7 @@ with st.expander('ℹ️ 사용 방법 및 분석 기준'):
 
 **분석 기준**
 - 유입하수량: 실제유입량(반류수 제외)
-- 강우시: 당일 강수량 ≥ 기준값(기본 3mm) / 강우영향일: 당일 0mm, 직전 2일 내 강우시 / 청천시: 그 외
+- 강우시: 당일 강수량 ≥ 기준값(기본 3mm) / 강우영향일: 강우시가 아닌 날 중 직전 N일(기본 2일) 이내 강우시가 있는 날 / 청천시: 그 외
 - 계절: 기본 봄 3~5월, 여름 6~8월, 가을 9~11월, 겨울 12~2월 (사이드바에서 변경 가능)
 - 하절기·동절기: 기본 하절기 6~9월, 동절기 12~3월 (사이드바에서 변경 가능, 분석표만 제공)
 - TOC 미측정 기간: TOC = COD × 환산계수(기본 0.625)
