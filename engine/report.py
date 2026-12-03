@@ -17,6 +17,34 @@ ITEMS = ['BOD', 'TOC', 'SS', 'T-N', 'T-P']
 INF = ['bod', 'toc', 'ss', 'tn', 'tp']
 SEASON = {12: '겨울', 1: '겨울', 2: '겨울', 3: '봄', 4: '봄', 5: '봄', 6: '여름', 7: '여름', 8: '여름', 9: '가을', 10: '가을', 11: '가을'}
 SEASONS = [('봄', '3~5월'), ('여름', '6~8월'), ('가을', '9~11월'), ('겨울', '12~2월')]
+DEFAULT_SEASON_MONTHS = {'봄': [3, 4, 5], '여름': [6, 7, 8], '가을': [9, 10, 11], '겨울': [12, 1, 2]}
+DEFAULT_SUMMER = [6, 7, 8, 9]
+DEFAULT_WINTER = [12, 1, 2, 3]
+
+
+def month_label(months):
+    """[12,1,2] → '12~2월', [6,7,8,9] → '6~9월', [3,5,7] → '3·5·7월'"""
+    ms = sorted(set(int(m) for m in months))
+    if not ms:
+        return '-'
+    if len(ms) == 12:
+        return '1~12월'
+    # 연속 구간(12→1 넘어가는 경우 포함) 찾기: 시작월 = 앞달이 포함되지 않은 달
+    starts = [m for m in ms if ((m - 2) % 12) + 1 not in ms]
+    if len(starts) == 1:
+        a = starts[0]
+        b = ((a - 1 + len(ms) - 1) % 12) + 1
+        return f'{a}월' if a == b else f'{a}~{b}월'
+    order = sorted(ms, key=lambda m: (m - starts[0]) % 12)
+    return '·'.join(map(str, order)) + '월'
+
+
+def season_spec(P):
+    """[(계절명, 월목록, 표기)] 및 월→계절 dict"""
+    sm = P.get('season_months') or DEFAULT_SEASON_MONTHS
+    spec = [(n, list(sm[n]), month_label(sm[n])) for n in ['봄', '여름', '가을', '겨울']]
+    mp = {m: n for n, ms, _ in spec for m in ms}
+    return spec, mp
 STD_TABLE = {'Ⅰ': [5, 15, 10, 20, 0.2], 'Ⅱ': [5, 15, 10, 20, 0.3], 'Ⅲ': [10, 25, 10, 20, 0.5], 'Ⅳ': [10, 25, 10, 20, 2.0]}
 
 # ------------------------------------------------------------------ 서식 (양식 파일과 동일)
@@ -78,6 +106,14 @@ def build(daily, raw_sheets, rain_df, params):
     """
     P = dict(params)
     name = P['name']
+    SPEC, SMAP = season_spec(P)
+    SUMMER = sorted(P.get('summer_months') or DEFAULT_SUMMER)
+    WINTER = sorted(P.get('winter_months') or DEFAULT_WINTER)
+    SUM_L, WIN_L = month_label(SUMMER), month_label(WINTER)
+    season_txt = ', '.join(f'{n} {l}' for n, _, l in SPEC)
+    unassigned = [m for m in range(1, 13) if m not in SMAP]
+    if unassigned:
+        season_txt += f" (미지정: {'·'.join(map(str, unassigned))}월 → 계절 분석 제외)"
     years = sorted(daily.date.dt.year.unique().tolist())
     ny = len(years)
     N = len(daily)
@@ -132,7 +168,8 @@ def build(daily, raw_sheets, rain_df, params):
     notes = [('강수량', f"기상청 기상자료개방포털 {P.get('station') or ''} 관측소 일강수량 (무강수일은 0mm 처리)"),
              ('운영자료', f'{name} 유량및수질관리 연도별 자료 (원본_연도 시트)'),
              ('TOC 환산', (f"{', '.join(map(str, conv_years))}년 TOC 미측정 → TOC = COD × {P['toc_factor']} 환산값 적용" if conv_years else '전 기간 TOC 실측값 사용')),
-             ('계절 구분', '봄 3~5월, 여름 6~8월, 가을 9~11월, 겨울 12~2월')]
+             ('계절 구분', season_txt),
+             ('하절기·동절기', f'하절기 {SUM_L}, 동절기 {WIN_L} (연도는 해당 일자의 달력연도 기준)')]
     for k, (a, b) in enumerate(notes):
         put(ws, 40 + k, 1, a, 'info'); put(ws, 40 + k, 3, b, 'plain')
     ws.column_dimensions['A'].width = 26; ws.column_dimensions['B'].width = 2
@@ -141,7 +178,8 @@ def build(daily, raw_sheets, rain_df, params):
 
     # ============================================================ 일별통합데이터 (먼저 계산값 준비)
     d = daily.copy()
-    d['year'] = d.date.dt.year; d['month'] = d.date.dt.month; d['season'] = d.month.map(SEASON)
+    d['year'] = d.date.dt.year; d['month'] = d.date.dt.month; d['season'] = d.month.map(SMAP).fillna('')
+    d['jg'] = np.where(d.month.isin(SUMMER), '하절기', np.where(d.month.isin(WINTER), '동절기', '기타'))
     r = d.rain.fillna(0)
     prev = pd.concat([r.shift(1), r.shift(2)], axis=1).max(axis=1).fillna(0)
     d['cls'] = np.where(r >= P['rain_th'], '강우시', np.where((r == 0) & (prev >= P['rain_th']), '강우영향일', '청천시'))
@@ -242,9 +280,10 @@ def build(daily, raw_sheets, rain_df, params):
     for c, t in enumerate(['구  분'] + [x[0] for x in cls_cols] + ['비고'], 1): put(ws, 3, c, t, 'hdr')
     for c, t in enumerate(['구  분', '시설용량'] + [x[0] for x in cls_cols], 8):
         put(ws, 3, c, t, 'hdr'); store[(S4, 3, c)] = t
-    for s, (sname, _) in enumerate(SEASONS):
+    for s, (sname, _, slab) in enumerate(SPEC):
         rr = 4 + 2 * s
-        merge(ws, rr, 1, rr + 1, 1, sname, 'lblc')
+        merge(ws, rr, 1, rr + 1, 1, f'{sname}\n({slab})', 'lblc')
+        ws.cell(rr, 1).alignment = Alignment(horizontal='center', vertical='center', wrap_text=True)
         for k, (lab, key) in enumerate(cls_cols):
             crit = f',{dbr("G")},"{key}"' if key else ''
             put(ws, rr, 2 + k, f'=IFERROR(AVERAGEIFS({dbr("F")},{dbr("D")},"{sname}"{crit}),"-")', 'num', '#,##0')
@@ -263,8 +302,31 @@ def build(daily, raw_sheets, rain_df, params):
                        series=[(f"'{S4}'!${c}$3", f"'{S4}'!${c}$4:${c}$7", col) for c, col in
                                [('I', 'C0504D'), ('J', '1F3864'), ('K', '2E75B6'), ('L', '8EB4E3'), ('M', 'C5D9F1')]],
                        ymax=_nice(max([P['cap']] + [v for (s_, r_, c_), v in store.items() if s_ == S4 and c_ >= 10 and isinstance(v, float)]) * 1.15)))
-    ws.column_dimensions['A'].width = 10
-    for c in 'BCDEF': ws.column_dimensions[c].width = 14
+    # 하절기·동절기 유입하수량 (표만)
+    rr = 37
+    ws.merge_cells(start_row=rr, start_column=1, end_row=rr, end_column=9)
+    put(ws, rr, 1, f'[하절기·동절기 유입하수량] 하절기 {SUM_L} / 동절기 {WIN_L}', 'band')
+    merge(ws, rr + 1, 1, rr + 2, 1, '구  분', 'hdr')
+    merge(ws, rr + 1, 2, rr + 1, 5, f'하절기 ({SUM_L})', 'hdr')
+    merge(ws, rr + 1, 6, rr + 1, 9, f'동절기 ({WIN_L})', 'hdr')
+    for k, t in enumerate(['평균', '최대', '최소', '용량대비'] * 2):
+        put(ws, rr + 2, 2 + k, t, 'hdr')
+    r2 = rr + 3
+    for lab, yc in [(f'{y}년', f',{dbr("B")},{y}') for y in years] + [(f'전기간({years[0]}~{years[-1]})', '')]:
+        st_, stl = ('avg', 'avgl') if yc == '' else ('num', 'lbl')
+        put(ws, r2, 1, lab, stl)
+        for j, key in enumerate(['하절기', '동절기']):
+            c0 = 2 + 4 * j
+            crit = f'{dbr("AH")},"{key}"{yc}'
+            put(ws, r2, c0, f'=IFERROR(AVERAGEIFS({dbr("F")},{crit}),"-")', st_, '#,##0')
+            put(ws, r2, c0 + 1, f'=IF(COUNTIFS({crit},{dbr("F")},">=0")=0,"-",_xlfn.MAXIFS({dbr("F")},{crit}))', st_, '#,##0')
+            put(ws, r2, c0 + 2, f'=IF(COUNTIFS({crit},{dbr("F")},">=0")=0,"-",_xlfn.MINIFS({dbr("F")},{crit}))', st_, '#,##0')
+            put(ws, r2, c0 + 3, f'=IFERROR({CL(c0)}{r2}/{CAP},"-")', st_, '0.0%')
+        r2 += 1
+    ws.merge_cells(start_row=r2, start_column=1, end_row=r2, end_column=9)
+    put(ws, r2, 1, "※ 하절기·동절기 기간은 사이트에서 설정한 값이며, 동절기의 연도는 해당 일자의 달력연도 기준입니다. 용량대비는 평균/시설용량.", 'note')
+    ws.column_dimensions['A'].width = 16
+    for c in 'BCDEFG': ws.column_dimensions[c].width = 14
     for c, w in zip('HIJKLM', [10, 11, 11, 13, 12, 11]): ws.column_dimensions[c].width = w
     ws.sheet_view.showGridLines = False
 
@@ -325,15 +387,27 @@ def build(daily, raw_sheets, rain_df, params):
         merge(ws, rr, 1, rr, 7, f'[3] 계절별 평균 {word}수질 및 {"방류기준" if eff else "설계기준"} 대비 비율 ({ny}년 평균)', 'band')
         head(rr + 1); refrow(rr + 2); ref3 = rr + 2
         rr += 3
-        for sn, sm in SEASONS:
+        for sn, _, sm in SPEC:
             pair(rr, sn, f',{dbr("D")},"{sn}"', ref3, note=sm)
             rr += 2
         ws.merge_cells(start_row=rr + 1, start_column=1, end_row=rr + 1, end_column=7)
         put(ws, rr + 1, 1, f'※ 계절별 평균은 {years[0]}~{years[-1]}년 해당 계절 일자료 전체 평균', 'note')
         rr += 3
-        sec = 4
+        # [4] 하절기·동절기 (표만)
+        merge(ws, rr, 1, rr, 7, f'[4] 하절기({SUM_L})·동절기({WIN_L}) 평균 {word}수질 및 {"방류기준" if eff else "설계기준"} 대비 비율', 'band')
+        head(rr + 1); refrow(rr + 2); ref4 = rr + 2
+        rr += 3
+        for key, lab in [('하절기', SUM_L), ('동절기', WIN_L)]:
+            pair(rr, f'{key} 전기간', f',{dbr("AH")},"{key}"', ref4, 'avg', 'avgl', note=lab); rr += 2
+        for y in years:
+            for key, lab in [('하절기', SUM_L), ('동절기', WIN_L)]:
+                pair(rr, f'{y}년 {key}', f',{dbr("B")},{y},{dbr("AH")},"{key}"', ref4, note=lab); rr += 2
+        ws.merge_cells(start_row=rr + 1, start_column=1, end_row=rr + 1, end_column=7)
+        put(ws, rr + 1, 1, f"※ 하절기·동절기 기간은 사이트 설정값. 연도는 일자의 달력연도 기준(예: {years[-1]}년 동절기 = {years[-1]}년 {'·'.join(map(str, WINTER))}월 일자).", 'note')
+        rr += 3
+        sec = 5
         if eff:
-            merge(ws, rr, 1, rr, 7, '[4] 법정 방류수질 기준 초과일수 (일)', 'band')
+            merge(ws, rr, 1, rr, 7, '[5] 법정 방류수질 기준 초과일수 (일)', 'band')
             for c, t in enumerate(['구  분'] + ITEMS + ['측정일수'], 1): put(ws, rr + 1, c, t, 'hdr')
             refrow(rr + 2); rref = rr + 2
             r2 = rr + 3
@@ -348,7 +422,7 @@ def build(daily, raw_sheets, rain_df, params):
                 put(ws, r2, 7, f'=COUNTIFS({dbr(cols[0])},">=0"{cc})', st, '0')
                 r2 += 1
             rr = r2 + 1
-            sec = 5
+            sec = 6
         # 5년 일별 BOD·T-N 차트
         merge(ws, rr, 1, rr, 7, f'[{sec}] 일별 {word}수질 및 강우량 추이 ({years[0]}~{years[-1]})', 'band')
         if eff:
@@ -398,7 +472,7 @@ def build(daily, raw_sheets, rain_df, params):
     ws = wb.create_sheet(DB)
     heads = ['날짜', '연도', '월', '계절', '강수량(mm)', '유입량(㎥/일)\n(실제유입량기준)', '강우구분'] + [f'{i}(㎎/L)' for i in ITEMS] + ['시설용량(상수)'] + \
             ['방류량(㎥/일)'] + [f'방류{i}(㎎/L)' for i in ITEMS] + [f'설계{i}' for i in ITEMS] + [f'방류기준{i}' for i in ITEMS] + \
-            ['전기간평균유입량', '연도표시', '월표시', '반기표시']
+            ['전기간평균유입량', '연도표시', '월표시', '반기표시', '절기']
     for c, h in enumerate(heads, 1): put(ws, 1, c, h, 'hdr')
     ws.row_dimensions[1].height = 30
     fdb = Font(name=AR, size=9)
@@ -411,7 +485,8 @@ def build(daily, raw_sheets, rain_df, params):
                 30: f'=ROUND(AVERAGE($F$2:$F${R1}),0)',
                 31: f'=IF(AND(C{rr}=1,DAY(A{rr})=1),RIGHT(B{rr},2)&"-01","")',
                 32: f'=IF(DAY(A{rr})=1,C{rr}&"월","")',
-                33: f'=IF(AND(DAY(A{rr})=1,OR(C{rr}=1,C{rr}=7)),RIGHT(B{rr},2)&"."&TEXT(C{rr},"00"),"")'}
+                33: f'=IF(AND(DAY(A{rr})=1,OR(C{rr}=1,C{rr}=7)),RIGHT(B{rr},2)&"."&TEXT(C{rr},"00"),"")',
+                34: row.jg}
         for k in range(5):
             vals[8 + k] = nv(row[INF[k]]); vals[15 + k] = nv(row['e' + INF[k]])
             vals[20 + k] = f'={PL(k)}'; vals[25 + k] = f'={SD(k)}'
@@ -419,19 +494,24 @@ def build(daily, raw_sheets, rain_df, params):
             cell = ws.cell(rr, c, v); cell.font = fdb
         ws.cell(rr, 1).number_format = 'yyyy-mm-dd'
     ws.freeze_panes = 'A2'
-    ws.auto_filter.ref = f'A1:AG{R1}'
-    for c, w in zip(range(1, 34), [12, 7, 6, 8, 10, 14, 11] + [10] * 26): ws.column_dimensions[CL(c)].width = w
+    ws.auto_filter.ref = f'A1:AH{R1}'
+    for c, w in zip(range(1, 35), [12, 7, 6, 8, 10, 14, 11] + [10] * 27): ws.column_dimensions[CL(c)].width = w
 
     # 차트 캐시용 DB 값
     dbv = {'E': d.rain.tolist(), 'F': d.q_in.tolist(), 'G': d.cls.tolist(), 'M': [P['cap']] * N, 'AD': [avg_all] * N,
-           'AE': [f'{x:%y}-01' if (x.month == 1 and x.day == 1) else '' for x in d.date], 'AF': d.mlab.tolist(), 'AG': d.half.tolist()}
+           'AE': [f'{x:%y}-01' if (x.month == 1 and x.day == 1) else '' for x in d.date], 'AF': d.mlab.tolist(), 'AG': d.half.tolist(), 'AH': d.jg.tolist()}
     for k in range(5):
         dbv['HIJKL'[k]] = d[INF[k]].tolist(); dbv['OPQRS'[k]] = d['e' + INF[k]].tolist()
         dbv['TUVWX'[k]] = [P['plan'][k]] * N; dbv[['Y', 'Z', 'AA', 'AB', 'AC'][k]] = [P['std'][k]] * N
 
     # ============================================================ 원본 시트
+    used = set()
     for y, src in raw_sheets:
-        ws = wb.create_sheet(f'원본_{y}')
+        base = f'원본_{y}'[:28]; nm = base; k = 2
+        while nm in used:
+            nm = f'{base}_{k}'; k += 1
+        used.add(nm)
+        ws = wb.create_sheet(nm)
         for row in src.iter_rows():
             for c in row:
                 if c.value is None and not c.has_style:

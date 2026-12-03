@@ -30,19 +30,37 @@ def _norm(s):
 
 
 def read_operation(file, name=''):
-    """운영현황 엑셀 1개 → (DataFrame, openpyxl Worksheet, 처리장명 추정)"""
+    """운영현황 엑셀 1개 → [(DataFrame, Worksheet, 처리장명, 시트명), ...]
+    한 파일 안에 연도별 시트가 여러 개여도 '날짜' 머리글이 있는 시트를 모두 읽는다."""
     data = file.read() if hasattr(file, 'read') else open(file, 'rb').read()
     wb = openpyxl.load_workbook(io.BytesIO(data), data_only=True)
-    ws = wb.active
+    out, skipped = [], []
+    for ws in wb.worksheets:
+        try:
+            res = _parse_op_sheet(ws, f'{name} [{ws.title}]')
+        except ValueError as e:
+            skipped.append(str(e))
+            continue
+        if res is None:
+            continue
+        df, plant = res
+        if not df.empty:
+            out.append((df, ws, plant, ws.title))
+    if not out:
+        raise ValueError(f'{name}: 운영현황 자료가 있는 시트를 찾지 못했습니다. ' + ' / '.join(skipped[:3]))
+    return out
+
+
+def _parse_op_sheet(ws, name):
+    """시트 1개 해석. '날짜' 머리글이 없으면 None (자료 시트가 아님)"""
     title = str(ws.cell(1, 1).value or '')
-    # 헤더 행: '날짜'가 있는 행
     hdr = None
     for r in range(1, 8):
         if any(_norm(ws.cell(r, c).value).startswith('날짜') for c in range(1, min(ws.max_column, 6) + 1)):
             hdr = r
             break
     if hdr is None:
-        raise ValueError(f'{name}: "날짜" 머리글을 찾지 못했습니다.')
+        return None
     sub = hdr + 1
     group, cur = {}, ''
     for c in range(1, ws.max_column + 1):
@@ -91,13 +109,12 @@ def read_operation(file, name=''):
                 rec[k] = _num(ws.cell(r, c).value)
         rows.append(rec)
     df = pd.DataFrame(rows)
-    m = re.search(r'(충청북도|충청남도|경기도|강원[^ ]*|전라[^ ]*|경상[^ ]*|제주[^ ]*|[가-힣]+시|[가-힣]+군)?.*?([가-힣]+\s*공공하수처리시설)', title)
     plant = ''
     t = title.replace('유량및수질관리', '').strip()
     mm = re.search(r'(.*공공하수처리시설)', t)
     if mm:
         plant = mm.group(1).strip()
-    return df, ws, plant
+    return df, plant
 
 
 def read_rain(file, name=''):
@@ -125,18 +142,29 @@ def read_rain(file, name=''):
                 return pd.DataFrame(recs, columns=['date', 'rain']), station
             df = pd.read_csv(io.StringIO(txt), sep=sep)
             return _rain_from_table(df), station
-    # 2) 엑셀
-    df = pd.read_excel(io.BytesIO(data), header=None)
-    # 머리글 행 찾기
-    for r in range(min(20, len(df))):
-        row = [str(x) for x in df.iloc[r].tolist()]
-        if any(('일시' in x) or ('날짜' in x) for x in row) and any('강수' in x for x in row):
-            df.columns = row
-            df = df.iloc[r + 1:]
-            break
-    if '지점명' in df.columns:
-        station = str(df['지점명'].dropna().iloc[0])
-    return _rain_from_table(df), station
+    # 2) 엑셀 — 모든 시트를 읽어 합친다
+    sheets = pd.read_excel(io.BytesIO(data), header=None, sheet_name=None)
+    parts = []
+    for sname, df in sheets.items():
+        found = False
+        for r in range(min(20, len(df))):
+            row = [str(x) for x in df.iloc[r].tolist()]
+            if any(('일시' in x) or ('날짜' in x) for x in row) and any('강수' in x for x in row):
+                df.columns = row
+                df = df.iloc[r + 1:]
+                found = True
+                break
+        if not found:
+            continue
+        if not station and '지점명' in df.columns and df['지점명'].notna().any():
+            station = str(df['지점명'].dropna().iloc[0])
+        try:
+            parts.append(_rain_from_table(df))
+        except StopIteration:
+            continue
+    if not parts:
+        raise ValueError(f'{name}: 강수량 자료(일시·강수량 열)를 찾지 못했습니다.')
+    return pd.concat(parts, ignore_index=True), station
 
 
 def _rain_from_table(df):
@@ -152,7 +180,9 @@ def combine(op_frames, rain_df, toc_factor=0.625):
     df = df.dropna(subset=['date']).drop_duplicates('date', keep='last').sort_values('date')
     full = pd.DataFrame({'date': pd.date_range(df.date.min(), df.date.max(), freq='D')})
     df = full.merge(df, on='date', how='left')
-    rain = rain_df.groupby('date', as_index=False)['rain'].sum(min_count=1)
+    # 여러 파일·시트에 같은 날짜가 겹치면 합산하지 않고 첫 유효값 사용
+    rain = (rain_df.dropna(subset=['date']).assign(date=lambda x: pd.to_datetime(x['date']).dt.normalize())
+            .groupby('date', as_index=False)['rain'].first())
     df = df.merge(rain, on='date', how='left')
     for c in ['q_in', 'q_out', 'bod', 'cod', 'toc', 'ss', 'tn', 'tp', 'ec', 'ebod', 'ecod', 'etoc', 'ess', 'etn', 'etp', 'eec']:
         if c not in df:
